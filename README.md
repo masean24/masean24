@@ -5,8 +5,8 @@
 <p align="center">
   <a href="https://raihandaris.web.id"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/pill-portfolio-dark.svg" /><img src="./assets/pill-portfolio-light.svg" width="24%" alt="Portfolio" /></picture></a>
   <a href="https://github.com/masean24?tab=repositories"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/pill-github-dark.svg" /><img src="./assets/pill-github-light.svg" width="24%" alt="GitHub" /></picture></a>
-  <a href="https://www.linkedin.com/in/USERNAME_KAMU"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/pill-linkedin-dark.svg" /><img src="./assets/pill-linkedin-light.svg" width="24%" alt="LinkedIn" /></picture></a>
-  <a href="mailto:EMAIL_KAMU"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/pill-email-dark.svg" /><img src="./assets/pill-email-light.svg" width="24%" alt="Email" /></picture></a>
+  <a href="https://www.linkedin.com/in/raihan-daris/"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/pill-linkedin-dark.svg" /><img src="./assets/pill-linkedin-light.svg" width="24%" alt="LinkedIn" /></picture></a>
+  <a href="mailto:raihandaris24@gmail.com"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/pill-email-dark.svg" /><img src="./assets/pill-email-light.svg" width="24%" alt="Email" /></picture></a>
 </p>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg" /><img src="./assets/divider-light.svg" width="100%" alt="" /></picture>
