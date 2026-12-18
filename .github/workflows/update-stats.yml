@@ -9,6 +9,7 @@ on:
       - main
     paths:
       - "scripts/update_stats.py"
+      - "scripts/svg_kit.py"
       - ".github/workflows/update-stats.yml"
 
 permissions:

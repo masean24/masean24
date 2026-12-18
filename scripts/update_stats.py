@@ -1,147 +1,30 @@
 #!/usr/bin/env python3
-"""Auto-updates masean24 profile telemetry SVGs (stats, langs, and repo count card)
-with crisp vector-path typography using GitHub API + fontTools.
+"""Auto-updates masean24 profile telemetry SVGs (stats, langs, and card 06 All repositories)
+matching the Swiss Editorial palette & typography of https://raihandaris.web.id.
 """
 
 import json
 import os
 import re
-import tempfile
 import urllib.request
 from collections import Counter
 from datetime import date, timedelta
 
-from fontTools.pens.svgPathPen import SVGPathPen
-from fontTools.ttLib import TTFont
-from fontTools.varLib.instancer import instantiateVariableFont
+from svg_kit import ASSETS_DIR, SvgCanvas, arrow_ne, ensure_fonts, palette
 
 USERNAME = os.environ.get("GITHUB_USERNAME", "masean24")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ASSETS_DIR = os.path.join(REPO_ROOT, "assets")
-FONT_CACHE_DIR = os.environ.get("FONT_CACHE_DIR", os.path.join(tempfile.gettempdir(), "masean24-fonts"))
-
-FONT_URLS = {
-    "SpaceGrotesk-VF.ttf": "https://raw.githubusercontent.com/google/fonts/main/ofl/spacegrotesk/SpaceGrotesk%5Bwght%5D.ttf",
-    "PlusJakartaSans-VF.ttf": "https://raw.githubusercontent.com/google/fonts/main/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf",
-    "JetBrainsMono-VF.ttf": "https://raw.githubusercontent.com/google/fonts/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
-}
 
 LANG_GROUPS = {
-    "Python": ("Python / ML", "#F97316"),
-    "Jupyter Notebook": ("Python / ML", "#F97316"),
-    "TypeScript": ("TypeScript", "#3B82F6"),
-    "JavaScript": ("JavaScript", "#EAB308"),
-    "Dart": ("Dart & Kotlin", "#10B981"),
-    "Kotlin": ("Dart & Kotlin", "#10B981"),
-    "HTML": ("HTML / CSS", "#8B5CF6"),
-    "CSS": ("HTML / CSS", "#8B5CF6"),
+    "TypeScript": "TypeScript",
+    "JavaScript": "JavaScript",
+    "Python": "Python / ML",
+    "Jupyter Notebook": "Python / ML",
+    "Dart": "Dart & Kotlin",
+    "Kotlin": "Dart & Kotlin",
+    "HTML": "HTML / CSS",
+    "CSS": "HTML / CSS",
 }
-
-
-def int_path(d):
-    return re.sub(r"-?\d+\.\d+", lambda m: str(int(round(float(m.group(0))))), d)
-
-
-class VectorFont:
-    def __init__(self, key, ttfont):
-        self.key = key
-        self.upem = ttfont["head"].unitsPerEm
-        self.cmap = ttfont.getBestCmap()
-        self.glyph_set = ttfont.getGlyphSet()
-        self.hmtx = ttfont["hmtx"].metrics
-        self.kern = {}
-        if "kern" in ttfont:
-            for sub in ttfont["kern"].kernTables:
-                if getattr(sub, "format", None) == 0:
-                    for (g1, g2), val in sub.kernTable.items():
-                        self.kern[(g1, g2)] = val
-        self._raw = {}
-
-    def raw_glyph(self, gname):
-        if gname not in self._raw:
-            pen = SVGPathPen(self.glyph_set)
-            if gname in self.glyph_set:
-                self.glyph_set[gname].draw(pen)
-            self._raw[gname] = int_path(pen.getCommands())
-        return self._raw[gname]
-
-    def measure(self, text, size, ls=0.0):
-        scale = size / self.upem
-        x = 0.0
-        prev = None
-        for ch in text:
-            gn = self.cmap.get(ord(ch)) or self.cmap.get(ord(" "))
-            if prev and (prev, gn) in self.kern:
-                x += self.kern[(prev, gn)] * scale
-            adv, _ = self.hmtx.get(gn, (self.upem * 0.5, 0))
-            x += adv * scale + ls
-            prev = gn
-        return x - ls if text else 0.0
-
-
-class SvgCanvas:
-    def __init__(self, prefix):
-        self.prefix = prefix
-        self.glyphs = {}
-        self.defs = []
-        self.body = []
-
-    def _gid(self, vf, gn):
-        key = (vf.key, gn)
-        if key not in self.glyphs:
-            d = vf.raw_glyph(gn)
-            if not d:
-                self.glyphs[key] = None
-                return None
-            gid = f"{self.prefix}g{len(self.defs)}"
-            self.glyphs[key] = gid
-            self.defs.append(f'<path id="{gid}" d="{d}"/>')
-        return self.glyphs[key]
-
-    def raw(self, s):
-        self.body.append(s)
-
-    def text(self, vf, txt, x, y, size, fill, ls=0.0, anchor="start"):
-        scale = size / vf.upem
-        tw = vf.measure(txt, size, ls)
-        cur = x - tw / 2.0 if anchor == "middle" else (x - tw if anchor == "end" else x)
-        uses = []
-        prev = None
-        for ch in txt:
-            gn = vf.cmap.get(ord(ch)) or vf.cmap.get(ord(" "))
-            if prev and (prev, gn) in vf.kern:
-                cur += vf.kern[(prev, gn)] * scale
-            gid = self._gid(vf, gn)
-            if gid:
-                uses.append(f'<use href="#{gid}" x="{int(round(cur / scale))}"/>')
-            adv, _ = vf.hmtx.get(gn, (vf.upem * 0.5, 0))
-            cur += adv * scale + ls
-            prev = gn
-        if uses:
-            s = f"{scale:.5f}".rstrip("0").rstrip(".")
-            self.body.append(f'<g transform="translate(0,{y:.1f}) scale({s},-{s})" fill="{fill}">{"".join(uses)}</g>')
-        return tw
-
-
-def ensure_fonts():
-    os.makedirs(FONT_CACHE_DIR, exist_ok=True)
-    for fname, url in FONT_URLS.items():
-        path = os.path.join(FONT_CACHE_DIR, fname)
-        if not os.path.exists(path):
-            urllib.request.urlretrieve(url, path)
-
-    def inst(key, fn, wght):
-        f = TTFont(os.path.join(FONT_CACHE_DIR, fn))
-        f = instantiateVariableFont(f, {"wght": wght}, inplace=True)
-        return VectorFont(key, f)
-
-    return {
-        "grotesk_b": inst("gb", "SpaceGrotesk-VF.ttf", 700),
-        "sans_r": inst("jr", "PlusJakartaSans-VF.ttf", 400),
-        "mono_r": inst("mr", "JetBrainsMono-VF.ttf", 400),
-        "mono_sb": inst("ms", "JetBrainsMono-VF.ttf", 600),
-    }
 
 
 def api_request(url, payload=None):
@@ -157,7 +40,6 @@ def api_request(url, payload=None):
 
 
 def compute_streaks(days):
-    """days: list of (date_str, count) sorted ascending."""
     longest = 0
     run = 0
     for _, cnt in days:
@@ -177,32 +59,50 @@ def compute_streaks(days):
     return cur, longest
 
 
+def fetch_public_contributions_fallback():
+    """Reads GitHub's public contributions HTML fragment when GITHUB_TOKEN isn't set."""
+    url = f"https://github.com/users/{USERNAME}/contributions"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    html = urllib.request.urlopen(req, timeout=20).read().decode("utf-8", errors="ignore")
+    m = re.search(r"([\d,]+)\s+contributions?\s+in\s+the\s+last\s+year", html)
+    total = int(m.group(1).replace(",", "")) if m else None
+    cells = re.findall(
+        r'data-date="(\d{4}-\d{2}-\d{2})"[^>]*id="([^"]+)"[^>]*data-level="(\d+)"', html
+    )
+    tips = dict(re.findall(r'for="([^"]+)"[^>]*>([^<]+)<', html))
+    days = []
+    for dt, cid, lvl in cells:
+        tip = tips.get(cid, "")
+        cm = re.search(r"(\d+)\s+contribution", tip)
+        cnt = int(cm.group(1)) if cm else (0 if int(lvl) == 0 else 1)
+        days.append((dt, cnt))
+    days.sort()
+    cur, best = compute_streaks(days) if days else (None, None)
+    return total, cur, best
+
+
 def fetch_github_stats():
     user = api_request(f"https://api.github.com/users/{USERNAME}")
     public_repos = int(user.get("public_repos", 0))
 
     repos = api_request(f"https://api.github.com/users/{USERNAME}/repos?per_page=100&type=owner")
     lang_counts = Counter()
-    lang_colors = {}
     for repo in repos:
         if repo.get("fork"):
             continue
         lang = repo.get("language")
         if not lang:
             continue
-        label, color = LANG_GROUPS.get(lang, (lang, "#94A3B8"))
-        lang_counts[label] += 1
-        lang_colors[label] = color
+        lang_counts[LANG_GROUPS.get(lang, lang)] += 1
 
     top_raw = lang_counts.most_common(4)
     total = sum(v for _, v in top_raw) or 1
     pcts = [round(v * 100 / total) for _, v in top_raw]
     if pcts:
         pcts[0] += 100 - sum(pcts)
-    langs = [(name, pct, lang_colors[name]) for (name, _), pct in zip(top_raw, pcts)]
+    langs = [(name, pct) for (name, _), pct in zip(top_raw, pcts)]
 
-    cur_streak, best_streak = None, None
-    total_contribs = None
+    cur_streak, best_streak, total_contribs = None, None, None
     if TOKEN:
         query = """
         query($login: String!) {
@@ -216,7 +116,9 @@ def fetch_github_stats():
           }
         }
         """
-        res = api_request("https://api.github.com/graphql", {"query": query, "variables": {"login": USERNAME}})
+        res = api_request(
+            "https://api.github.com/graphql", {"query": query, "variables": {"login": USERNAME}}
+        )
         cal = res["data"]["user"]["contributionsCollection"]["contributionCalendar"]
         total_contribs = int(cal["totalContributions"])
         days = [
@@ -225,129 +127,155 @@ def fetch_github_stats():
             for d in w["contributionDays"]
         ]
         cur_streak, best_streak = compute_streaks(days)
+    else:
+        try:
+            total_contribs, cur_streak, best_streak = fetch_public_contributions_fallback()
+        except Exception as exc:
+            print("Public contribution fallback skipped:", exc)
 
     return {
         "repos": public_repos,
         "streak": f"{cur_streak}d" if cur_streak is not None else "—",
         "best": f"{best_streak}d" if best_streak is not None else "—",
         "contribs": total_contribs,
-        "langs": langs or [("TypeScript", 50, "#3B82F6"), ("Python / ML", 50, "#F97316")],
+        "langs": langs or [("Python / ML", 40), ("TypeScript", 30), ("JavaScript", 20), ("Other", 10)],
     }
-
-
-def palette(dark):
-    if dark:
-        return dict(
-            bg="#0D1117", sub="#161B22", bd="#30363D", div="#21262D",
-            fg="#F0F6FC", body="#CBD5E1", muted="#8B949E", ac="#F97316", acs="#FB923C",
-            pill_bg="#2B1408", pill_bd="#7C2D12", card_gl="0.18",
-        )
-    return dict(
-        bg="#FFFFFF", sub="#F6F8FA", bd="#D0D7DE", div="#E5E7EB",
-        fg="#0F172A", body="#334155", muted="#64748B", ac="#EA580C", acs="#EA580C",
-        pill_bg="#FFF7ED", pill_bd="#FDBA74", card_gl="0.12",
-    )
-
-
-def arrow_ne(x, y, col, sz=13):
-    return f'<path d="M{x:.1f} {y+sz:.1f}L{x+sz:.1f} {y:.1f}M{x+sz*0.3:.1f} {y:.1f}H{x+sz:.1f}V{y+sz*0.7:.1f}" stroke="{col}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'
 
 
 def render_stats_svg(F, dark, stats):
     c = palette(dark)
-    s = "t5sD" if dark else "t5sL"
+    s = "stD" if dark else "stL"
     cv = SvgCanvas(s)
-    w, h = 430, 164
-    header = f"ACTIVITY  ·  {stats['contribs']} / YR" if stats["contribs"] is not None else "ACTIVITY  ·  GITHUB"
-    cv.text(F["mono_sb"], header, 28, 36, 12.5, c["muted"], ls=0.9)
+    w, h = 432, 162
+
+    cv.raw(f'<rect width="{w}" height="38" fill="{c["tab"]}"/>')
+    cv.raw(f'<line x1="0" y1="38" x2="{w}" y2="38" stroke="{c["border"]}" stroke-width="1"/>')
+    cv.text(F["sans_sb"], "GitHub Activity", 20, 23.5, 12.2, c["ink"], ls=-0.15)
+    sub_hdr = f"{stats['contribs']} contribs / yr" if stats["contribs"] is not None else "Live telemetry"
+    cv.text(F["mono_r"], sub_hdr, w - 20, 23.0, 10.2, c["muted"], anchor="end")
+
     metrics = [
-        (str(stats["repos"]), "Repos", c["fg"]),
-        (stats["streak"], "Streak", c["ac"]),
-        (stats["best"], "Best", c["fg"]),
+        (str(stats["repos"]), "Public Repos", c["ink"]),
+        (stats["streak"], "Current Streak", c["accent"]),
+        (stats["best"], "Longest Streak", c["ink"]),
     ]
-    xs = [82, 215, 348]
-    for i, ((val, lbl, col), cx) in enumerate(zip(metrics, xs)):
+    col_w = w / 3.0
+    for i, (val, lbl, col) in enumerate(metrics):
+        cx = i * col_w + col_w / 2.0
         if i > 0:
-            dx = (xs[i - 1] + cx) / 2
-            cv.raw(f'<line x1="{dx}" y1="62" x2="{dx}" y2="136" stroke="{c["div"]}" stroke-width="1.2"/>')
-        cv.text(F["grotesk_b"], val, cx, 102, 34, col, ls=-0.8, anchor="middle")
-        cv.text(F["mono_r"], lbl, cx, 132, 13.5, c["muted"], anchor="middle")
+            dx = i * col_w
+            cv.raw(f'<line x1="{dx:.1f}" y1="56" x2="{dx:.1f}" y2="144" stroke="{c["border"]}" stroke-width="1"/>')
+        cv.text(F["sans_sb"], val, cx, 102, 33, col, ls=-1.1, anchor="middle")
+        cv.text(F["sans_r"], lbl, cx, 128, 11.2, c["muted"], anchor="middle")
+
     return f'''<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <radialGradient id="{s}gl" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(215 160) rotate(-90) scale(110 210)"><stop offset="0%" stop-color="#F97316" stop-opacity="{c['card_gl']}"/><stop offset="100%" stop-color="#F97316" stop-opacity="0"/></radialGradient>
-    <clipPath id="{s}cl"><rect width="{w}" height="{h}" rx="18"/></clipPath>
+    <clipPath id="{s}cl"><rect width="{w}" height="{h}" rx="15"/></clipPath>
     {"".join(cv.defs)}
   </defs>
   <g clip-path="url(#{s}cl)">
-    <rect width="{w}" height="{h}" fill="{c['bg']}"/>
-    <rect width="{w}" height="{h}" fill="url(#{s}gl)"/>
+    <rect width="{w}" height="{h}" fill="{c["surface"]}"/>
     {"".join(cv.body)}
   </g>
-  <rect x="0.5" y="0.5" width="{w-1}" height="{h-1}" rx="17.5" stroke="{c['bd']}"/>
+  <rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="14.5" stroke="{c["border"]}"/>
 </svg>'''
 
 
 def render_langs_svg(F, dark, langs):
     c = palette(dark)
-    s = "t5lD" if dark else "t5lL"
+    s = "lgD" if dark else "lgL"
     cv = SvgCanvas(s)
-    w, h = 430, 164
-    cv.text(F["mono_sb"], "TOP LANGUAGES", 28, 36, 12.5, c["muted"], ls=0.9)
-    bx, bw = 28, w - 56
-    cur = bx
+    w, h = 432, 162
+    ramp = c["lang_ramp"]
+
+    cv.raw(f'<rect width="{w}" height="38" fill="{c["tab"]}"/>')
+    cv.raw(f'<line x1="0" y1="38" x2="{w}" y2="38" stroke="{c["border"]}" stroke-width="1"/>')
+    cv.text(F["sans_sb"], "Top Languages", 20, 23.5, 12.2, c["ink"], ls=-0.15)
+    cv.text(F["mono_r"], "by public repo", w - 20, 23.0, 10.2, c["muted"], anchor="end")
+
+    bx, bw, by, bh = 20, w - 40, 58, 10
+    cur = float(bx)
     segs = []
-    for _, pct, col in langs:
+    for idx, (_, pct) in enumerate(langs):
+        col = ramp[idx % len(ramp)]
         sw = bw * (pct / 100.0)
-        segs.append(f'<rect x="{cur:.1f}" y="54" width="{sw:.1f}" height="12" fill="{col}"/>')
+        segs.append(f'<rect x="{cur:.1f}" y="{by}" width="{sw:.1f}" height="{bh}" fill="{col}"/>')
         cur += sw
-    cv.raw(f'<clipPath id="{s}bc"><rect x="{bx}" y="54" width="{bw}" height="12" rx="6"/></clipPath><g clip-path="url(#{s}bc)">{"".join(segs)}</g>')
+    cv.raw(
+        f'<clipPath id="{s}bc"><rect x="{bx}" y="{by}" width="{bw}" height="{bh}" rx="5"/></clipPath>'
+        f'<g clip-path="url(#{s}bc)">{"".join(segs)}</g>'
+    )
 
-    coords = [(28, 102), (226, 102), (28, 134), (226, 134)]
-    for (name, pct, col), (lx, ly) in zip(langs, coords):
-        cv.raw(f'<circle cx="{lx+5}" cy="{ly-5}" r="4.5" fill="{col}"/>')
-        cv.text(F["sans_r"], name, lx + 17, ly, 14, c["body"])
-        cv.text(F["mono_sb"], f"{pct}%", lx + 176, ly, 13.5, c["muted"], anchor="end")
+    coords = [(20, 102), (228, 102), (20, 134), (228, 134)]
+    for idx, ((name, pct), (lx, ly)) in enumerate(zip(langs, coords)):
+        col = ramp[idx % len(ramp)]
+        cv.raw(f'<circle cx="{lx + 4.5}" cy="{ly - 4}" r="4.2" fill="{col}"/>')
+        cv.text(F["sans_m"], name, lx + 16, ly, 12.6, c["ink"], ls=-0.1)
+        cv.text(F["mono_r"], f"{pct}%", lx + 184, ly, 11.4, c["muted"], anchor="end")
 
-    return f'''<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <defs>{"".join(cv.defs)}</defs>
-  <rect x="0.5" y="0.5" width="{w-1}" height="{h-1}" rx="17.5" fill="{c['bg']}" stroke="{c['bd']}"/>
-  {"".join(cv.body)}
-</svg>'''
-
-
-def render_more_card_svg(F, dark, repos_count):
-    c = palette(dark)
-    s = "c5moreD" if dark else "c5moreL"
-    cv = SvgCanvas(s)
-    w, h = 430, 138
-    dot = "#FB923C" if dark else "#EA580C"
-    cv.raw(f'<circle cx="32" cy="41" r="6.5" fill="{dot}"/>')
-    tw = cv.text(F["grotesk_b"], "All repos", 50, 50, 25, c["fg"], ls=-0.6)
-    bx = 50 + tw + 12
-    b_txt = str(repos_count)
-    bw = F["mono_sb"].measure(b_txt, 12.5, 0.5) + 20
-    cv.raw(f'<rect x="{bx:.1f}" y="29" width="{bw:.1f}" height="26" rx="13" fill="{c["sub"]}" stroke="{c["bd"]}"/>')
-    cv.text(F["mono_sb"], b_txt, bx + bw / 2, 46.5, 12.5, c["acs"], ls=0.5, anchor="middle")
-    cv.raw(arrow_ne(w - 42, 31, c["acs"], 13))
-    cv.text(F["sans_r"], "Experiments, labs & coursework", 28, 84, 16, c["muted"])
-    tx = 28.0
-    for tag in ["Python", "ML", "Web"]:
-        tww = F["mono_r"].measure(tag, 13) + 20
-        cv.raw(f'<rect x="{tx:.1f}" y="100" width="{tww:.1f}" height="26" rx="8" fill="{c["sub"]}" stroke="{c["bd"]}"/>')
-        cv.text(F["mono_r"], tag, tx + tww / 2, 117.5, 13, c["body"], anchor="middle")
-        tx += tww + 8
     return f'''<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <radialGradient id="{s}gl" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate({w-30} 14) rotate(140) scale(195 115)"><stop offset="0%" stop-color="#F97316" stop-opacity="{c['card_gl']}"/><stop offset="100%" stop-color="#F97316" stop-opacity="0"/></radialGradient>
-    <clipPath id="{s}cl"><rect width="{w}" height="{h}" rx="18"/></clipPath>
+    <clipPath id="{s}cl"><rect width="{w}" height="{h}" rx="15"/></clipPath>
     {"".join(cv.defs)}
   </defs>
   <g clip-path="url(#{s}cl)">
-    <rect width="{w}" height="{h}" fill="{c['pill_bg']}"/>
-    <rect width="{w}" height="{h}" fill="url(#{s}gl)"/>
+    <rect width="{w}" height="{h}" fill="{c["surface"]}"/>
     {"".join(cv.body)}
   </g>
-  <rect x="0.5" y="0.5" width="{w-1}" height="{h-1}" rx="17.5" stroke="{c['pill_bd']}" stroke-dasharray="6 5"/>
+  <rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="14.5" stroke="{c["border"]}"/>
+</svg>'''
+
+
+def render_more_card_svg(F, dark, stats):
+    c = palette(dark)
+    s = "pc06D" if dark else "pc06L"
+    w, h = 432, 156
+    cv = SvgCanvas(s)
+
+    # Top 38px Archive Tab Header (identical geometry to cards 01-05)
+    cv.raw(f'<rect width="{w}" height="38" fill="{c["stone"]}"/>')
+    cv.raw(f'<line x1="0" y1="38" x2="{w}" y2="38" stroke="{c["border_strong"]}" stroke-width="1"/>')
+
+    code_w = cv.text(F["sans_sb"], "06", 18, 23.5, 11.5, c["accent"], ls=0.1)
+    cv.text(F["sans_sb"], "All repositories", 18 + code_w + 10, 23.5, 13.0, c["ink"], ls=-0.2)
+    cv.text(F["sans_sb"], f"{stats['repos']} public", w - 34, 23.2, 11.0, c["accent"], anchor="end")
+    cv.raw(arrow_ne(w - 25, 14.5, c["ink"], 8.5, 1.45))
+
+    cv.text(
+        F["sans_r"],
+        "Experiments, security tools, ML notebooks & ITPLN coursework.",
+        18,
+        63,
+        12.6,
+        c["muted"],
+        ls=-0.08,
+    )
+
+    my = 79
+    cv.raw(f'<line x1="18" y1="{my}" x2="{w - 18}" y2="{my}" stroke="{c["border"]}" stroke-width="1"/>')
+    cv.raw(f'<line x1="18" y1="{my + 45}" x2="{w - 18}" y2="{my + 45}" stroke="{c["border"]}" stroke-width="1"/>')
+    cv.raw(f'<line x1="{w / 2:.1f}" y1="{my + 8}" x2="{w / 2:.1f}" y2="{my + 37}" stroke="{c["border"]}" stroke-width="1"/>')
+
+    contribs_val = f"{stats['contribs']} / yr" if stats["contribs"] is not None else f"{stats['repos']} repos"
+    cv.text(F["sans_r"], "Annual Activity", 18, my + 17, 9.8, c["muted"])
+    cv.text(F["sans_sb"], contribs_val, 18, my + 34, 12.0, c["ink"], ls=-0.18)
+
+    streak_val = f"{stats['streak']} · {stats['best']} best" if stats["streak"] != "—" else "Live sync"
+    cv.text(F["sans_r"], "Consistency", w / 2 + 16, my + 17, 9.8, c["muted"])
+    cv.text(F["sans_sb"], streak_val, w / 2 + 16, my + 34, 12.0, c["ink"], ls=-0.18)
+
+    cv.text(F["mono_r"], "github.com/masean24?tab=repositories", 18, 142.5, 10.2, c["muted"], ls=-0.05)
+
+    return f'''<svg width="{w}" height="{h}" viewBox="0 0 {w} {h}" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="{s}cl"><rect width="{w}" height="{h}" rx="15"/></clipPath>
+    {"".join(cv.defs)}
+  </defs>
+  <g clip-path="url(#{s}cl)">
+    <rect width="{w}" height="{h}" fill="{c["bg"]}"/>
+    {"".join(cv.body)}
+  </g>
+  <rect x="0.5" y="0.5" width="{w - 1}" height="{h - 1}" rx="14.5" stroke="{c["border_strong"]}" stroke-dasharray="5 4"/>
 </svg>'''
 
 
@@ -361,7 +289,7 @@ def main():
         with open(os.path.join(ASSETS_DIR, f"langs-{th}.svg"), "w", encoding="utf-8") as f:
             f.write(render_langs_svg(F, dark, stats["langs"]))
         with open(os.path.join(ASSETS_DIR, f"card-more-{th}.svg"), "w", encoding="utf-8") as f:
-            f.write(render_more_card_svg(F, dark, stats["repos"]))
+            f.write(render_more_card_svg(F, dark, stats))
     print("Updated telemetry SVGs:", stats)
 
 
